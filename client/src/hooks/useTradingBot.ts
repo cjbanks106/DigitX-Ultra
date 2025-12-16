@@ -10,6 +10,7 @@ interface UseTradingBotConfig {
 
 // State machine states
 type BotState = 'IDLE' | 'RUNNING' | 'STOPPING' | 'STOPPED';
+type TradingStep = 'idle' | 'buying' | 'settling' | 'ready';
 
 export function useTradingBot(config: UseTradingBotConfig = {}) {
   const wsRef = useRef<WebSocket | null>(null);
@@ -35,7 +36,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
   const [balance, setBalance] = useState(0);
   const [accountId, setAccountId] = useState('');
   const [trades, setTrades] = useState<Trade[]>([]);
-  const [tradingStep, setTradingStep] = useState<'idle' | 'proposing' | 'settling' | 'ready'>('idle');
+  const [tradingStep, setTradingStep] = useState<TradingStep>('idle');
   const [lastTradeResult, setLastTradeResult] = useState<'win' | 'loss' | null>(null);
   const [executionSpeed, setExecutionSpeed] = useState(0); // 0-50ms speed control
   const [botState, setBotState] = useState<BotState>('IDLE');
@@ -225,7 +226,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
     // Set order lock
     orderInFlightRef.current = true;
     lastTradeTimeRef.current = performance.now();
-    setTradingStep('proposing');
+    setTradingStep('buying'); // STEP 1: BUYING
     console.log('[BOT] Placing trade at', new Date().toISOString());
 
     const prediction = getNextDirection();
@@ -357,7 +358,9 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
         const proposal = data.proposal as Record<string, unknown>;
         currentProposalRef.current = proposal?.id as string;
         send({ buy: proposal?.id, price: proposal?.ask_price });
-        setTradingStep('settling');
+        // NOTE: We do NOT advance state here. State advances to SETTLING only on 'buy' success.
+        // We stay in 'buying' (conceptually) until the contract is bought.
+        
         // Reset tick progress on new trade start
         config.onTick?.(0, settingsRef.current.ticks);
         break;
@@ -370,6 +373,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
           contract_id: buyData?.contract_id,
           subscribe: 1 
         });
+        setTradingStep('settling'); // STEP 2: SETTLING
         break;
 
       case 'proposal_open_contract':
@@ -402,6 +406,8 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
         }
 
         if (poc?.is_sold || poc?.status === 'sold') {
+          // STEP 3: READY (Contract Settled)
+          
           // Release order lock
           orderInFlightRef.current = false;
           
@@ -413,6 +419,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
             status: isWin ? 'Won' : 'Lost',
           };
           
+          // 1. UPDATE TRADE LOG
           setTrades(prev => [...prev, completedTrade]);
           config.onTradeComplete?.(completedTrade);
           config.onSoundPlay?.(isWin ? 'win' : 'loss');
@@ -426,9 +433,10 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
             const newSession = { ...prev };
             newSession.sessionPnL += profit;
             
+            // 2. MARTINGALE LOGIC (Only after loss confirmation)
             if (isWin) {
               newSession.consecutiveLosses = 0;
-              newSession.currentStake = currentSettings.stake;
+              newSession.currentStake = currentSettings.stake; // Reset immediately on win
               
               if (currentSettings.strategy === 'horizontal') {
                 newSession.horizontal.currentIndex++;
@@ -436,6 +444,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
             } else {
               newSession.consecutiveLosses++;
               newSession.totalLosses++;
+              // Trigger Martingale
               newSession.currentStake *= currentSettings.martingale;
             }
             
@@ -446,7 +455,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
             return newSession;
           });
 
-          setTradingStep('ready');
+          setTradingStep('ready'); // Visual update
           setLastTradeResult(isWin ? 'win' : 'loss');
           
           currentTradeRef.current = null;

@@ -2,7 +2,7 @@ import { cn } from '@/lib/utils';
 import { forwardRef, useImperativeHandle, useRef } from 'react';
 
 interface TradingProgressProps {
-  step: 'idle' | 'proposing' | 'settling' | 'ready';
+  step: 'idle' | 'buying' | 'settling' | 'ready';
   lastResult?: 'win' | 'loss' | null;
 }
 
@@ -32,14 +32,14 @@ export const TradingProgress = forwardRef<TradingProgressHandle, TradingProgress
   }));
 
   const steps = [
-    { id: 'proposing', label: 'Proposing', num: 1 },
+    { id: 'buying', label: 'Buying', num: 1 },
     { id: 'settling', label: 'Settling', num: 2 },
     { id: 'ready', label: 'Ready', num: '✓' },
   ];
 
   const getStepIndex = () => {
     switch (step) {
-      case 'proposing': return 0;
+      case 'buying': return 0;
       case 'settling': return 1;
       case 'ready': return 2;
       default: return -1;
