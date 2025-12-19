@@ -311,8 +311,12 @@ export function TradingBot() {
                 type="number"
                 step={0.01}
                 min={0.35}
-                value={settings.stake}
-                onChange={(e) => updateSettings({ stake: parseFloat(e.target.value) || 1 })}
+                value={settings.stake || ''}
+                placeholder="0.35"
+                onChange={(e) => {
+                  const value = e.target.value === '' ? 0 : parseFloat(e.target.value) || 0;
+                  updateSettings({ stake: value });
+                }}
                 disabled={isRunning && !isPaused}
                 className="h-8 text-xs mt-1"
               />

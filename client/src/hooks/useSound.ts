@@ -52,30 +52,34 @@ export function useSound() {
     }
   }, [isSoundEnabled, getContext]);
 
-  // "Beep" sound for losses - Low frequency, short
+  // "Beep" sound for losses - Low frequency, short, more distinct
   const playLossSound = useCallback(() => {
     if (!isSoundEnabled) return;
     try {
       const ctx = getContext();
       const now = ctx.currentTime;
       
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
+      // Create two quick beeps for loss notification
+      const playBeep = (startTime: number, freq: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, startTime);
+        
+        gain.gain.setValueAtTime(0.4, startTime);
+        gain.gain.linearRampToValueAtTime(0.01, startTime + 0.1);
+        
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        
+        osc.start(startTime);
+        osc.stop(startTime + 0.1);
+      };
       
-      osc.type = 'sawtooth'; // Sawtooth cuts through better for a "beep"/error sound
-      // A2 = 110 Hz, low beep
-      osc.frequency.setValueAtTime(110, now);
-      
-      // Short duration, slight fade out
-      gain.gain.setValueAtTime(0.3, now);
-      gain.gain.linearRampToValueAtTime(0.3, now + 0.1);
-      gain.gain.linearRampToValueAtTime(0.01, now + 0.15);
-      
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      
-      osc.start(now);
-      osc.stop(now + 0.15);
+      // Two beeps: 200Hz then 150Hz
+      playBeep(now, 200);
+      playBeep(now + 0.15, 150);
     } catch (e) {
       console.warn('Loss sound failed:', e);
     }

@@ -1,5 +1,5 @@
 import { cn } from '@/lib/utils';
-import { forwardRef, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useImperativeHandle, useRef, useEffect } from 'react';
 
 interface TradingProgressProps {
   step: 'idle' | 'buying' | 'settling' | 'ready';
@@ -14,9 +14,14 @@ export interface TradingProgressHandle {
 export const TradingProgress = forwardRef<TradingProgressHandle, TradingProgressProps>(({ step, lastResult }, ref) => {
   const progressBarRef = useRef<HTMLDivElement>(null);
   const tickTextRef = useRef<HTMLSpanElement>(null);
+  const currentTickRef = useRef(0);
+  const totalTicksRef = useRef(0);
 
   useImperativeHandle(ref, () => ({
     setTick: (current, total) => {
+      currentTickRef.current = current;
+      totalTicksRef.current = total;
+      
       if (progressBarRef.current) {
         const percentage = Math.min(100, (current / total) * 100);
         progressBarRef.current.style.width = `${percentage}%`;
@@ -26,10 +31,29 @@ export const TradingProgress = forwardRef<TradingProgressHandle, TradingProgress
       }
     },
     reset: () => {
+      currentTickRef.current = 0;
+      totalTicksRef.current = 0;
+      
       if (progressBarRef.current) progressBarRef.current.style.width = '0%';
       if (tickTextRef.current) tickTextRef.current.textContent = '- / -';
     }
   }));
+
+  // Auto-complete progress bar when step becomes 'ready'
+  useEffect(() => {
+    if (step === 'ready' && progressBarRef.current) {
+      progressBarRef.current.style.width = '100%';
+      if (tickTextRef.current) {
+        tickTextRef.current.textContent = '✓ Completed';
+      }
+    } else if (step === 'buying' && progressBarRef.current) {
+      // Reset progress when buying starts
+      progressBarRef.current.style.width = '0%';
+      if (tickTextRef.current) {
+        tickTextRef.current.textContent = '- / -';
+      }
+    }
+  }, [step]);
 
   const steps = [
     { id: 'buying', label: 'Buying', num: 1 },
@@ -99,8 +123,11 @@ export const TradingProgress = forwardRef<TradingProgressHandle, TradingProgress
         <div className="h-1.5 w-full bg-muted/30 rounded-full overflow-hidden">
           <div 
             ref={progressBarRef}
-            className="h-full bg-primary transition-all duration-100 ease-linear"
-            style={{ width: '0%' }}
+            className={cn(
+              "h-full transition-all ease-linear",
+              step === 'ready' ? 'bg-success' : 'bg-primary'
+            )}
+            style={{ width: '0%', transitionDuration: step === 'ready' ? '300ms' : '100ms' }}
           />
         </div>
       </div>

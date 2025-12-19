@@ -18,6 +18,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
   const currentProposalRef = useRef<string | null>(null);
   const currentContractRef = useRef<string | null>(null);
   const currentTradeRef = useRef<Partial<Trade> | null>(null);
+  const currentContractTypeRef = useRef<string>('');
   
   // STATE MACHINE - Critical for preventing unwanted trades
   const botStateRef = useRef<BotState>('IDLE');
@@ -27,6 +28,13 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
   
   // Pending callbacks/timers to clear on stop
   const pendingTimersRef = useRef<Set<number>>(new Set());
+  
+  // WebSocket reconnection
+  const reconnectTimeoutRef = useRef<number | null>(null);
+  const reconnectAttemptsRef = useRef(0);
+  const maxReconnectAttempts = 5;
+  const reconnectDelayRef = useRef(1000);
+  const authTokenRef = useRef<string>('');
 
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
@@ -45,7 +53,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
     sessionPnL: 0,
     consecutiveLosses: 0,
     totalLosses: 0,
-    currentStake: 1,
+    currentStake: 0,
     strategy: 'manual',
     horizontal: { sequence: [], currentIndex: 0 },
     alternate: { nextDirection: 0 },
@@ -59,7 +67,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
     direction: 'matches',
     barrier: 5,
     ticks: 1,
-    stake: 1,
+    stake: 0,
     martingale: 2,
     takeProfit: 50,
     stopLoss: 100,
@@ -217,7 +225,10 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
     const currentSettings = settingsRef.current;
     const currentSession = sessionRef.current;
 
-    if (balanceRef.current < currentSession.currentStake) {
+    // Ensure stake is valid (use 0.35 as minimum if not set)
+    const stakeToUse = currentSession.currentStake || currentSettings.stake || 0.35;
+    
+    if (balanceRef.current < stakeToUse) {
       console.error('[BOT] Insufficient balance');
       hardStop();
       return;
@@ -252,9 +263,12 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
         contractType = 'DIGITEVEN';
     }
 
+    // Store current contract type so the trade log can show the exact type immediately
+    currentContractTypeRef.current = contractType;
+    
     const proposal: Record<string, unknown> = {
       proposal: 1,
-      amount: currentSession.currentStake,
+      amount: stakeToUse,
       basis: 'stake',
       contract_type: contractType,
       currency: 'USD',
@@ -266,6 +280,9 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
     if (['over_under', 'matches_differs'].includes(currentSettings.category)) {
       proposal.barrier = barrierValue.toString();
     }
+
+    // Store contract type for use when creating trade entry
+    currentContractTypeRef.current = contractType;
 
     send(proposal);
   }, [send, hardStop, getNextDirection]);
@@ -361,8 +378,32 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
         // NOTE: We do NOT advance state here. State advances to SETTLING only on 'buy' success.
         // We stay in 'buying' (conceptually) until the contract is bought.
         
-        // Reset tick progress on new trade start
+        // Reset tick progress on new trade start - IMMEDIATE update
         config.onTick?.(0, settingsRef.current.ticks);
+        
+        // Create trade entry immediately for real-time display with actual contract type
+        if (!currentTradeRef.current) {
+          const currentSettings = settingsRef.current;
+          const currentSession = sessionRef.current;
+          currentTradeRef.current = {
+            id: Date.now(),
+            type: currentContractTypeRef.current || 'Unknown',
+            stake: currentSession.currentStake || currentSettings.stake || 0.35,
+            entry: '—',
+            exit: '—',
+            profit: 0,
+            status: 'Open',
+            timestamp: new Date(),
+          };
+          // Add to trades immediately for real-time display
+          setTrades(prev => {
+            const existing = prev.find(t => t.id === currentTradeRef.current?.id);
+            if (!existing && currentTradeRef.current) {
+              return [...prev, currentTradeRef.current as Trade];
+            }
+            return prev;
+          });
+        }
         break;
 
       case 'buy':
@@ -379,15 +420,16 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
       case 'proposal_open_contract':
         const poc = data.proposal_open_contract as Record<string, unknown>;
         
-        // Update Tick Progress
+        // Update Tick Progress - IMMEDIATE sync
         // Use tick_stream length if available, otherwise fallback
         const tickStream = poc?.tick_stream as Array<unknown>;
         const currentTick = tickStream ? tickStream.length : (poc?.tick_passed as number || 0);
         const totalTicks = (poc?.tick_count as number) || settingsRef.current.ticks;
         
-        // Optimize: call onTick directly, no React state here
+        // Update tick progress immediately
         config.onTick?.(currentTick, totalTicks);
 
+        // Update trade entry immediately for real-time sync
         if (!currentTradeRef.current) {
           currentTradeRef.current = {
             id: Date.now(),
@@ -399,10 +441,26 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
             status: 'Open',
             timestamp: new Date(),
           };
+          // Add to trades immediately for real-time display
+          setTrades(prev => {
+            const existing = prev.find(t => t.id === currentTradeRef.current?.id);
+            if (!existing && currentTradeRef.current) {
+              return [...prev, currentTradeRef.current as Trade];
+            }
+            return prev;
+          });
         } else {
+          // Update existing trade immediately
           currentTradeRef.current.entry = String(poc?.entry_tick || currentTradeRef.current.entry);
           currentTradeRef.current.exit = String(poc?.exit_tick || currentTradeRef.current.exit);
           currentTradeRef.current.profit = (poc?.profit as number) || currentTradeRef.current.profit;
+          
+          // Update trade in list immediately for real-time sync
+          setTrades(prev => prev.map(t => 
+            t.id === currentTradeRef.current?.id 
+              ? { ...t, ...currentTradeRef.current } as Trade
+              : t
+          ));
         }
 
         if (poc?.is_sold || poc?.status === 'sold') {
@@ -411,79 +469,99 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
           // Release order lock
           orderInFlightRef.current = false;
           
+          const currentSettings = settingsRef.current;
           const profit = currentTradeRef.current.profit || 0;
           const isWin = profit > 0;
           
-          const completedTrade: Trade = {
-            ...currentTradeRef.current as Trade,
-            status: isWin ? 'Won' : 'Lost',
-          };
+          // Calculate new session state based on flowchart logic
+          const updatedSession = { ...sessionRef.current };
+          updatedSession.sessionPnL += profit;
           
-          // 1. UPDATE TRADE LOG
-          setTrades(prev => [...prev, completedTrade]);
-          config.onTradeComplete?.(completedTrade);
-          config.onSoundPlay?.(isWin ? 'win' : 'loss');
+          // MARTINGALE + HORIZONTAL SEQUENCE LOGIC
+          if (isWin) {
+            // WIN: Reset to initial stake for next trade
+            updatedSession.consecutiveLosses = 0;
+            updatedSession.currentStake = currentSettings.stake || 0.35; // Reset to initial stake
 
-          const executionTime = performance.now() - lastTradeTimeRef.current;
-          console.log('[BOT] Trade completed in', executionTime.toFixed(2), 'ms. Result:', isWin ? 'WIN' : 'LOSS');
-
-          const currentSettings = settingsRef.current;
-          
-          setSession(prev => {
-            const newSession = { ...prev };
-            newSession.sessionPnL += profit;
-            
-            // 2. MARTINGALE LOGIC (Only after loss confirmation)
-            if (isWin) {
-              newSession.consecutiveLosses = 0;
-              newSession.currentStake = currentSettings.stake; // Reset immediately on win
-              
-              if (currentSettings.strategy === 'horizontal') {
-                newSession.horizontal.currentIndex++;
-              }
-            } else {
-              newSession.consecutiveLosses++;
-              newSession.totalLosses++;
-              // Trigger Martingale
-              newSession.currentStake *= currentSettings.martingale;
+            // Horizontal strategy behaviour:
+            // Example: O3,U7
+            //  - Start: O3
+            //  - After LOSS on O3 -> move to U7 (index 1)
+            //  - After WIN on U7  -> reset back to O3 (index 0)
+            if (currentSettings.strategy === 'horizontal') {
+              // Always resume from the FIRST prediction after a successful recovery
+              updatedSession.horizontal.currentIndex = 0;
             }
+          } else {
+            // LOSS: Multiply stake by multiplier for next trade
+            updatedSession.consecutiveLosses++;
+            updatedSession.totalLosses++;
+            // Apply multiplier: 0.35 -> 0.70 -> 1.40 -> 2.80, etc.
+            updatedSession.currentStake = updatedSession.currentStake * currentSettings.martingale;
             
-            if (currentSettings.strategy === 'alternate') {
-              newSession.alternate.nextDirection = newSession.alternate.nextDirection === 0 ? 1 : 0;
+            // Horizontal strategy: move to next prediction as recovery step
+            // For O3,U7 this means: O3 (loss) -> U7 (recovery)
+            if (currentSettings.strategy === 'horizontal') {
+              updatedSession.horizontal.currentIndex++;
             }
-            
-            return newSession;
-          });
-
-          setTradingStep('ready'); // Visual update
-          setLastTradeResult(isWin ? 'win' : 'loss');
+          }
           
-          currentTradeRef.current = null;
-          currentContractRef.current = null;
+          if (currentSettings.strategy === 'alternate') {
+            updatedSession.alternate.nextDirection = updatedSession.alternate.nextDirection === 0 ? 1 : 0;
+          }
           
-          // Check stop conditions BEFORE scheduling next trade
-          const sess = sessionRef.current;
-          const sett = settingsRef.current;
+          // Check stop conditions BEFORE updating state/session
           let shouldStop = false;
           let stopReason = '';
           
-          if (sett.takeProfit > 0 && sess.sessionPnL + profit >= sett.takeProfit) {
+          if (currentSettings.takeProfit > 0 && updatedSession.sessionPnL >= currentSettings.takeProfit) {
             shouldStop = true;
             stopReason = 'Take profit reached';
           }
-          if (sett.stopLoss > 0 && sess.sessionPnL + profit <= -sett.stopLoss) {
+          if (currentSettings.stopLoss > 0 && updatedSession.sessionPnL <= -currentSettings.stopLoss) {
             shouldStop = true;
             stopReason = 'Stop loss reached';
           }
-          if (sett.maxConsecutiveLosses > 0 && !isWin && sess.consecutiveLosses + 1 >= sett.maxConsecutiveLosses) {
+          if (currentSettings.maxConsecutiveLosses > 0 && !isWin && updatedSession.consecutiveLosses >= currentSettings.maxConsecutiveLosses) {
             shouldStop = true;
             stopReason = 'Max consecutive losses reached';
           }
-          if (sett.maxTotalLosses > 0 && !isWin && sess.totalLosses + 1 >= sett.maxTotalLosses) {
+          if (currentSettings.maxTotalLosses > 0 && !isWin && updatedSession.totalLosses >= currentSettings.maxTotalLosses) {
             shouldStop = true;
             stopReason = 'Max total losses reached';
           }
           
+          // Update tick progress to 100% immediately
+          config.onTick?.(totalTicks, totalTicks);
+
+          const completedTrade: Trade = {
+            ...currentTradeRef.current as Trade,
+            status: isWin ? 'Won' : 'Lost',
+          };
+
+          // Log for debugging
+          const executionTime = performance.now() - lastTradeTimeRef.current;
+          console.log('[BOT] Contract sold —', executionTime.toFixed(2), 'ms. Result:', isWin ? 'WIN' : 'LOSS', '| Stake used:', currentTradeRef.current.stake, '| Next Stake:', updatedSession.currentStake);
+
+          // UPDATE IMMEDIATELY - no delays for instant sync
+          // 1. UPDATE TRADE LOG immediately (replace existing if present, otherwise add)
+          setTrades(prev => {
+            const filtered = prev.filter(t => t.id !== completedTrade.id);
+            return [...filtered, completedTrade];
+          });
+          config.onTradeComplete?.(completedTrade);
+          config.onSoundPlay?.(isWin ? 'win' : 'loss');
+
+          // 2. UPDATE SESSION with calculated state immediately
+          // CRITICAL: Update ref IMMEDIATELY so next trade uses correct stake
+          sessionRef.current = updatedSession;
+          setSession(updatedSession);
+          setTradingStep('ready'); // Visual update
+          setLastTradeResult(isWin ? 'win' : 'loss');
+
+          currentTradeRef.current = null;
+          currentContractRef.current = null;
+
           if (shouldStop) {
             console.log('[BOT] Auto-stop:', stopReason);
             hardStop();
@@ -492,8 +570,8 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
 
           // Update balance
           send({ balance: 1 });
-          
-          // Schedule next trade if still running
+
+          // Schedule next trade if still running - IMMEDIATE if speed is 0
           if (botStateRef.current === 'RUNNING' && !stopRequestedRef.current) {
             scheduleNextTradeRef.current();
           }
@@ -502,8 +580,41 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
     }
   }, [send, config, hardStop]);
 
+  // Auto-reconnect function
+  const attemptReconnect = useCallback(() => {
+    if (!authTokenRef.current || reconnectAttemptsRef.current >= maxReconnectAttempts) {
+      console.log('[BOT] Max reconnect attempts reached or no token');
+      reconnectAttemptsRef.current = 0;
+      reconnectDelayRef.current = 1000;
+      return;
+    }
+
+    reconnectAttemptsRef.current++;
+    console.log(`[BOT] Reconnecting attempt ${reconnectAttemptsRef.current}/${maxReconnectAttempts}...`);
+
+    reconnectTimeoutRef.current = window.setTimeout(() => {
+      if (authTokenRef.current) {
+        connect(authTokenRef.current);
+      }
+    }, reconnectDelayRef.current);
+
+    // Exponential backoff
+    reconnectDelayRef.current = Math.min(reconnectDelayRef.current * 2, 10000);
+  }, []);
+
   const connect = useCallback((token: string) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
+
+    // Clear any pending reconnection
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+
+    // Store token for reconnection
+    authTokenRef.current = token;
+    reconnectAttemptsRef.current = 0;
+    reconnectDelayRef.current = 1000;
 
     setIsConnecting(true);
     wsRef.current = new WebSocket('wss://ws.derivws.com/websockets/v3?app_id=1089');
@@ -511,6 +622,8 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
     wsRef.current.onopen = () => {
       setIsConnected(true);
       setIsConnecting(false);
+      reconnectAttemptsRef.current = 0;
+      reconnectDelayRef.current = 1000;
       send({ authorize: token });
     };
 
@@ -523,19 +636,35 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
       }
     };
 
-    wsRef.current.onclose = () => {
+    wsRef.current.onclose = (event) => {
       setIsConnected(false);
       setIsConnecting(false);
       setIsAuthorized(false);
+      
+      // Auto-reconnect if was authorized and not a clean close
+      if (authTokenRef.current && event.code !== 1000 && isAuthorizedRef.current) {
+        console.log('[BOT] Connection closed unexpectedly, attempting reconnect...');
+        attemptReconnect();
+      }
     };
 
-    wsRef.current.onerror = () => {
+    wsRef.current.onerror = (error) => {
+      console.error('[BOT] WebSocket error:', error);
       setIsConnecting(false);
     };
-  }, [send, handleMessage]);
+  }, [send, handleMessage, attemptReconnect]);
 
   const disconnect = useCallback(() => {
     hardStop();
+    
+    // Clear reconnection attempts
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+    authTokenRef.current = '';
+    reconnectAttemptsRef.current = 0;
+    
     wsRef.current?.close();
     wsRef.current = null;
     setIsConnected(false);
@@ -558,18 +687,31 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
     setIsPaused(false);
     setTradingStep('idle');
     
+    // Initialize session with correct starting stake from settings
+    const initialStake = settingsRef.current.stake || 0.35;
+    setSession(prev => ({
+      ...prev,
+      currentStake: initialStake,
+      sessionPnL: 0,
+      consecutiveLosses: 0,
+      totalLosses: 0,
+    }));
+    sessionRef.current.currentStake = initialStake;
+    
     // Subscribe to ticks if trade on each tick is enabled
     if (tradeOnEachTickRef.current) {
       console.log('[BOT] Trade on each tick mode - subscribing to ticks');
       send({ ticks: settingsRef.current.symbol, subscribe: 1 });
     }
     
-    // IMMEDIATE first trade - no delay on START
+    // IMMEDIATE first trade - execute synchronously on next tick
     console.log('[BOT] First trade: IMMEDIATE');
-    // Direct call, no RAF, to ensure immediate execution
-    if (botStateRef.current === 'RUNNING') {
-      placeTradeRef.current();
-    }
+    // Use requestAnimationFrame for immediate execution without blocking
+    requestAnimationFrame(() => {
+      if (botStateRef.current === 'RUNNING' && !stopRequestedRef.current) {
+        placeTradeRef.current();
+      }
+    });
   }, [isAuthorized, send]);
 
   const stopBot = useCallback(() => {
@@ -581,8 +723,13 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
     setIsPaused(prev => {
       const newPaused = !prev;
       console.log('[BOT] Pause toggled:', newPaused);
-      if (!newPaused && botStateRef.current === 'RUNNING') {
-        scheduleNextTradeRef.current();
+      isPausedRef.current = newPaused;
+      
+      // If resuming and not currently in a trade, schedule next trade immediately
+      if (!newPaused && botStateRef.current === 'RUNNING' && !orderInFlightRef.current) {
+        console.log('[BOT] Resuming - scheduling next trade');
+        // Use setTimeout to ensure ref is updated first
+        setTimeout(() => scheduleNextTradeRef.current(), 0);
       }
       return newPaused;
     });
@@ -595,7 +742,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
       sessionPnL: 0,
       consecutiveLosses: 0,
       totalLosses: 0,
-      currentStake: settings.stake,
+      currentStake: settings.stake || 0.35,
       horizontal: { sequence: [], currentIndex: 0 },
       alternate: { nextDirection: 0 },
     }));
@@ -649,6 +796,12 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
   useEffect(() => {
     return () => {
       hardStop();
+      
+      // Clear reconnection timeout
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+      }
+      
       wsRef.current?.close();
     };
   }, [hardStop]);
