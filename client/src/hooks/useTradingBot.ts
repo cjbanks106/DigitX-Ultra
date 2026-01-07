@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { Trade, TradingSession, BotSettings } from '@/types/trading';
+import { showTakeProfitNotification, showLossNotification } from '@/components/trading/TradingNotifications';
 
 interface UseTradingBotConfig {
   onTradeComplete?: (trade: Trade) => void;
@@ -44,6 +45,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
   const [balance, setBalance] = useState(0);
   const [accountId, setAccountId] = useState('');
   const [trades, setTrades] = useState<Trade[]>([]);
+  const tradesRef = useRef<Trade[]>([]);
   const [tradingStep, setTradingStep] = useState<TradingStep>('idle');
   const [lastTradeResult, setLastTradeResult] = useState<'win' | 'loss' | null>(null);
   const [executionSpeed, setExecutionSpeed] = useState(0); // 0-50ms speed control
@@ -97,6 +99,7 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
   useEffect(() => { sessionRef.current = session; }, [session]);
   useEffect(() => { settingsRef.current = settings; }, [settings]);
   useEffect(() => { executionSpeedRef.current = executionSpeed; }, [executionSpeed]);
+  useEffect(() => { tradesRef.current = trades; }, [trades]);
 
   // Safe timer with tracking
   const safeSetTimeout = useCallback((fn: () => void, delay: number): number => {
@@ -517,18 +520,27 @@ export function useTradingBot(config: UseTradingBotConfig = {}) {
           if (currentSettings.takeProfit > 0 && updatedSession.sessionPnL >= currentSettings.takeProfit) {
             shouldStop = true;
             stopReason = 'Take profit reached';
+            // Calculate stats for enhanced notification
+            const currentTrades = tradesRef.current;
+            const totalTrades = currentTrades.length + 1; // +1 for current trade
+            const wins = currentTrades.filter(t => t.profit > 0).length + (isWin ? 1 : 0);
+            const winRate = totalTrades > 0 ? (wins / totalTrades) * 100 : 0;
+            showTakeProfitNotification(updatedSession.sessionPnL, currentSettings.takeProfit, totalTrades, winRate);
           }
           if (currentSettings.stopLoss > 0 && updatedSession.sessionPnL <= -currentSettings.stopLoss) {
             shouldStop = true;
             stopReason = 'Stop loss reached';
+            showLossNotification('stop_loss', Math.abs(updatedSession.sessionPnL));
           }
           if (currentSettings.maxConsecutiveLosses > 0 && !isWin && updatedSession.consecutiveLosses >= currentSettings.maxConsecutiveLosses) {
             shouldStop = true;
             stopReason = 'Max consecutive losses reached';
+            showLossNotification('consecutive_losses', updatedSession.consecutiveLosses);
           }
           if (currentSettings.maxTotalLosses > 0 && !isWin && updatedSession.totalLosses >= currentSettings.maxTotalLosses) {
             shouldStop = true;
             stopReason = 'Max total losses reached';
+            showLossNotification('total_losses', updatedSession.totalLosses);
           }
           
           // Update tick progress to 100% immediately
