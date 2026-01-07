@@ -28,6 +28,9 @@ export function DigitAnalyzerV5() {
     connect();
   }, []);
 
+  const isRiseFall = currentAnalysisType === 'risefall';
+  const chartUrl = `https://charts.deriv.com/?instrument=${currentSymbol}`;
+
   return (
     <Card className="bg-gradient-panel border-border/50 h-full animate-fade-in">
       <CardHeader className="p-3 md:p-5 pb-3 md:pb-4 space-y-3 md:space-y-4">
@@ -123,46 +126,74 @@ export function DigitAnalyzerV5() {
       </CardHeader>
 
       <CardContent className="p-3 md:p-5 pt-0 space-y-4 md:space-y-6">
-        {/* Live Price */}
-        <div className="text-center p-2 md:p-3 bg-secondary/10 rounded-xl border border-secondary/30">
-          <p className="text-lg md:text-2xl font-bold font-mono text-secondary">{livePrice}</p>
-        </div>
+        {isRiseFall ? (
+          <div className="space-y-3 md:space-y-4">
+            <div className="flex items-center gap-2 text-[11px] md:text-xs text-muted-foreground flex-wrap">
+              <span className="font-medium text-foreground">Deriv Chart</span>
+              <span className="font-mono bg-muted/50 px-2 py-1 rounded-md border border-border/50">
+                {currentSymbol}
+              </span>
+            </div>
 
-        {/* Bar Charts */}
-        <div className="flex justify-center gap-8 md:gap-16">
-          <AnalyzerBar
-            value={stats.leftValue}
-            label={stats.leftLabel}
-            type="positive"
-          />
-          <AnalyzerBar
-            value={stats.rightValue}
-            label={stats.rightLabel}
-            type="negative"
-          />
-        </div>
+            <div className="rounded-xl border border-border/60 bg-card/70 overflow-hidden shadow-inner h-[420px] md:h-[520px]">
+              <iframe
+                key={chartUrl}
+                title="Deriv Chart"
+                src={chartUrl}
+                className="w-full h-full"
+                allowFullScreen
+                loading="lazy"
+                referrerPolicy="no-referrer-when-downgrade"
+              />
+            </div>
+            <p className="text-[11px] md:text-xs text-muted-foreground text-center">
+              Chart is shown only for Rise/Fall analysis. Switch analysis type to return to digit stats.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Live Price */}
+            <div className="text-center p-2 md:p-3 bg-secondary/10 rounded-xl border border-secondary/30">
+              <p className="text-lg md:text-2xl font-bold font-mono text-secondary">{livePrice}</p>
+            </div>
 
-        {/* Pattern Grid */}
-        <div className="space-y-2 md:space-y-3">
-          <h3 className="text-xs md:text-sm font-semibold text-center text-muted-foreground">
-            Last {currentTickCount} Pattern
-          </h3>
-          <div className="flex justify-center overflow-x-auto">
-            <PatternGrid pattern={stats.pattern} columns={15} />
-          </div>
-        </div>
+            {/* Bar Charts */}
+            <div className="flex justify-center gap-8 md:gap-16">
+              <AnalyzerBar
+                value={stats.leftValue}
+                label={stats.leftLabel}
+                type="positive"
+              />
+              <AnalyzerBar
+                value={stats.rightValue}
+                label={stats.rightLabel}
+                type="negative"
+              />
+            </div>
 
-        {/* Legend */}
-        <div className="flex items-center justify-center gap-3 md:gap-4 flex-wrap text-[10px] md:text-xs border-t border-border/30 pt-3 md:pt-4">
-          <div className="flex items-center gap-1 md:gap-2">
-            <div className="w-4 h-4 md:w-5 md:h-5 rounded-md bg-primary/90" />
-            <span className="text-muted-foreground">{stats.leftLabel}</span>
-          </div>
-          <div className="flex items-center gap-1 md:gap-2">
-            <div className="w-4 h-4 md:w-5 md:h-5 rounded-md bg-destructive/90" />
-            <span className="text-muted-foreground">{stats.rightLabel}</span>
-          </div>
-        </div>
+            {/* Pattern Grid */}
+            <div className="space-y-2 md:space-y-3">
+              <h3 className="text-xs md:text-sm font-semibold text-center text-muted-foreground">
+                Last {currentTickCount} Pattern
+              </h3>
+              <div className="flex justify-center overflow-x-auto">
+                <PatternGrid pattern={stats.pattern} columns={15} />
+              </div>
+            </div>
+
+            {/* Legend */}
+            <div className="flex items-center justify-center gap-3 md:gap-4 flex-wrap text-[10px] md:text-xs border-t border-border/30 pt-3 md:pt-4">
+              <div className="flex items-center gap-1 md:gap-2">
+                <div className="w-4 h-4 md:w-5 md:h-5 rounded-md bg-primary/90" />
+                <span className="text-muted-foreground">{stats.leftLabel}</span>
+              </div>
+              <div className="flex items-center gap-1 md:gap-2">
+                <div className="w-4 h-4 md:w-5 md:h-5 rounded-md bg-destructive/90" />
+                <span className="text-muted-foreground">{stats.rightLabel}</span>
+              </div>
+            </div>
+          </>
+        )}
       </CardContent>
     </Card>
   );
